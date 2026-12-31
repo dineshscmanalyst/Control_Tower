@@ -251,7 +251,7 @@ const demo=samples(),whs=['Chennai','Bangalore','Bilaspur'],colors=['#635cea','#
 const views=['Combined overview','Sales & Warehouse','Style Performance','Parity Checker'];
 const pages=[['Business pulse','Stockout risk','Reorder plan'],['Performance','Fulfilment','Budget vs actual','Order details'],['SKU performance','Discount simulator','Listing loss','Event calendar'],['Listing coverage','Inventory health','Warehouse stock']];
 let area=0,tab=0,p=0,size=10,sort=-1,dir=1,q='',settings={},expanded=new Set,gridData=[],cols=[],visible=[],tableTitle='',filtered=[],panelKey='',reportData=[],orders=[],selected=new Set;
-const defaults=()=>({brand:'',cat:'',band:'',market:'',stock:'',wh:'',status:'',date:imported?iso(imported.reduce((v,o)=>Math.max(v,o.d),-Infinity)):'2026-12-16',days:'30',month:'3',by:'Brand',basis:'stock',risk:'',gap:'',sku:'',factor:'',focus:'',search:'',discount:'',fee:'',comm:'',cost:'',promo:'0'});
+const defaults=()=>({brand:'',cat:'',band:'',market:'',stock:'',wh:'',status:'',date:imported?iso(imported.reduce((v,o)=>Math.max(v,o.d),-Infinity)):'2026-12-16',days:imported?.[0]?.oid?'31':'30',month:'3',by:'Brand',basis:'stock',risk:'',gap:'',sku:'',factor:'',focus:'',search:'',discount:'',fee:'',comm:'',cost:'',promo:'0'});
 let f=defaults();
 const iconPaths=['M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z','M3 21V4M3 21h18M7 16V9M13 16V4M19 16v-5','M3 3h9l9 9-9 9-9-9z M8 7h.01','M3 6l9-4 9 4v12l-9 4-9-4z M3 6l9 4 9-4M12 10v12','M3 5h18M5 12h14M8 19h8','M12 3v13m-5-5 5 5 5-5M4 17v4h16v-4','M3 17l6-6 4 4 8-10M15 5h6v6','M12 3L2 21h20z M12 10v4m0 3v.2','M3 4h18v16H3z M9 4v16M15 4v16','M3 12l6 6L21 5'];
 const icon=i=>'<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round"><path d="'+iconPaths[i]+'"/></svg>';
@@ -270,13 +270,13 @@ const charts=(a,b)=>'<div class="graphs">'+a+b+'</div>',bar=(v,c)=>'<div class="
 const select=(k,l,opts,v=f[k])=>'<label>'+l+'<select name="'+k+'">'+opts.map(x=>{let [id,s]=Array.isArray(x)?x:[x,x];return '<option value="'+esc(id)+'" '+(String(id)===String(v)?'selected':'')+'>'+esc(s)+'</option>'}).join('')+'</select></label>';
 const input=(k,l,type='text',v=f[k],attr='')=>'<label>'+l+'<input type="'+type+'" name="'+k+'" value="'+esc(v??'')+'" '+attr+'></label>';
 const all=(k,l,opts)=>select(k,l,[['','All'],...opts]),name=()=>pages[area][tab],planning=()=>['Budget vs actual','Stockout risk','Reorder plan','Warehouse stock'].includes(name()),book=()=>plan.length&&planning(),today=()=>day(f.date);
-function resetTable(){p=0;q='';sort=-1;dir=1;expanded.clear();selected.clear()}
+function resetTable(){lossScope=null;p=0;q='';sort=-1;dir=1;expanded.clear();selected.clear()}
 function navigate(a,b,keep=false){
  area=a;tab=b;resetTable();f={...defaults(),brand:f.brand,cat:f.cat,band:f.band,days:f.days,date:f.date,market:keep?f.market:''};render();window.scrollTo(0,0)
 }
 function filters(){
  const t=name(),base=plan.length?plan:catalog,period=!book()&&t!=='Event calendar';
- let controls=(period?select('days','Sales period',[1,7,30,60,90,180,350].map(v=>[v,'Last '+v+' days']))+input('date','Through','date',f.date,'required'):'')+
+ let controls=(period?select('days','Sales period',[1,7,30,31,60,90,180,350].map(v=>[v,'Last '+v+' days']))+input('date','Through','date',f.date,'required'):'')+
  (!book()?all('market','Marketplace',markets):'')+all('brand','Brand',unique(base.map(x=>x.brand)))+
  (plan.length?all('band','Sales class',unique(base.map(x=>x.band))):'');
  if(t==='Discount simulator')controls+=input('search','Style ID / barcode');
@@ -307,7 +307,8 @@ function dataset(){
  orders=(imported||demo).filter(o=>(!f.wh||area===3||o.wh===f.wh)&&(!f.status||o.st===f.status));
  const a=aggregate(base,orders,today(),+f.days,book()?'':f.market);
  return a.filter(x=>{
-  if(book()||plan.length&&styleMode&&name()==="SKU performance")x.stock=planIndex.get(x.sku).stock;
+  if(book()||plan.length&&imported?.[0]?.oid||plan.length&&styleMode&&name()==="SKU performance")x.stock=planIndex.get(x.sku).stock;
+  if(!plan.length&&!imported)x.band=x.q>=5?'A · Bestsellers':x.q>=2?'B · Fast movers':x.q?'C · Slow movers':'D · Non-movers';
   x.drr=plan.length?x.daily:x.q/+f.days;x.balance=plan.length?x[f.basis]:x.stock;
   x.cover=x.drr&&x.balance!=null?x.balance/x.drr:null;
   return !f.stock||(f.stock==='Unknown'?x.stock==null:f.stock==='In stock'?x.stock>0:x.stock===0)
@@ -363,18 +364,65 @@ function riskView(data,reorder){
  $('report').innerHTML=h;
  matrix(data)
 }
+let lossScope=null,lossGroups=[],historyStock=new Map();
+function readSales(rows){
+ const [h,...lines]=rows,idx=k=>{let i=h.indexOf(k);if(i<0)throw Error('Missing '+k);return i};
+ const [item,code,ean,ch,price,date,status,state,dispatch,wh]=['Sale Order Item Code','Sale Order Code','Item SKU Code','Channel Name','Selling Price','Order Date as dd/mm/yyyy hh:MM:ss','Sale Order Status','Sale Order Item Status','Dispatch Date','Facility'].map(idx);
+ const ids=new Map((plan.length?plan:catalog).map(x=>[x.sku,x.id])),seen=new Set();
+ const a=lines.filter(r=>r.some(Boolean)).map((r,i)=>{
+ let sku=String(r[ean]).trim(),channel=r[ch]||'',m=markets[keys.findIndex(k=>channel===k||channel.startsWith(k+'_'))]||(/^AJIO/.test(channel)?'AJIO':null);
+ let dt=r[date],d=Number.isFinite(+dt)?Math.floor(+dt)-25569:day(String(dt).slice(0,10)),v=+r[price],oid=r[code],ship=!!String(r[dispatch]||'').trim();
+ if(!dt||!r[item]||seen.has(r[item])||!oid||!ids.has(sku)||!m||!r[price]||!Number.isFinite(v)||!Number.isInteger(d)||d<0)throw Error('Check identifiers, channel, date or price on row '+(i+2));
+ seen.add(r[item]);
+ let st=r[state]==='CANCELLED'?'Cancelled':r[state]==='DELIVERED'?'Delivered':ship?'In transit':'Pending';
+ return {sku,id:ids.get(sku),d,m,oid,v,ship,wh:r[wh],st,q:1,cancel:r[status]==='CANCELLED'}
+ });
+ if(!a.length)throw Error('No sales rows');
+ for(let [,b] of group(a,o=>o.oid))for(let o of b)o.complete=b.every(x=>x.ship);
+ return a
+}
+function dispatchStats(a){
+ const groups=group(a,o=>o.oid||o),open=groups.filter(([,b])=>!b.every(o=>o.complete??o.ship));
+ return {all:groups.length,done:groups.length-open.length,left:open.length,cancel:open.filter(([,b])=>b.every(o=>o.cancel??(o.st==='Cancelled'))).length,lines:open.flatMap(x=>x[1])}
+}
+const slaCard=a=>{let x=dispatchStats(a);return ['SLA breach',rate(x.left,x.all),n(x.left)+' of '+n(x.all)+' orders · '+n(x.cancel)+' cancelled',7,x.left?'bad':'ok']};
+function historyImport(text){
+ const [h,...rows]=parsePlanCSV(text.replace(/^\uFEFF/,'')),out=new Map();
+ if(h.join()!=='Date,SKU,ClosingStock')throw Error('Expected Date,SKU,ClosingStock');
+ for(let [dt,id,v] of rows.filter(r=>r.some(Boolean))){
+  const d=day(dt);if(!Number.isInteger(d)||iso(d)!==dt||!id||!v||!Number.isInteger(+v)||+v<0)throw Error('Check dates, SKUs and stock.');
+  if(!out.has(id))out.set(id,new Map());
+  if(out.get(id).has(d))throw Error('Duplicate SKU and date');
+  out.get(id).set(d,+v)
+ }
+ if(!out.size)throw Error('No history rows');return out
+}
+function pastDays(x){
+ let a=historyStock.get(x.sku),z=0;if(!a)return null;
+ for(let i=1;i<=30;i++){let v=a.get(today()-i);if(v==null)return null;if(v===0)z++}return z
+}
+function lossUnits(x,h){if(h==='past'){let z=pastDays(x);return z==null?null:z*x.drr}return h==='today'?x.stock<=0?x.drr:0:Math.max(0,x.drr*h-Math.max(0,x.balance))}
+function showLoss(){
+ const {label,b,h}=lossScope,rows=b.filter(x=>h==='past'?pastDays(x)!==0:h==='today'?x.stock<=0:x.cover!=null&&x.cover<h);
+ const period=h==='today'?'Today':h==='past'?'Previous 30 days':'Next '+h+' days';
+ $('report').innerHTML=button('← Back to classification','backLoss')+note(label+' · '+period+' · '+rows.length+' SKUs. '+(h==='past'?rows.filter(x=>pastDays(x)==null).length+' missing histories. ':'')+(h==='past'?'A dash means missing stock history. Import daily closing stock for all 30 preceding days. Only verified zero-stock days contribute.':'Estimates use daily demand at the selected supply level.'));
+ skuGrid(rows,h)
+}
+
 let styleMode=false,sliderTimer;
 const modes=()=>'<div class="flex" style="margin:12px 0">'+['SKU View','Style View'].map((s,i)=>button(s,'mode',i,styleMode===!!i?'primary':'')).join('')+'</div>';
-function matrix(data){
- const dated=!!plan.length,rows=[],a=data.filter(x=>x.stock!=null),bands=group(a,x=>dated?x.band:'Unclassified').sort(([k],[j])=>String(k).localeCompare(j));
+function matrix(data){lossGroups=[];
+ const dated=!!plan.length,rows=[],a=data.filter(x=>x.stock!=null),bands=group(a,x=>x.band).sort(([k],[j])=>String(k).localeCompare(j));
  function line(k,b,parent='',total=false){
   const styles=group(b,x=>x.id),live=styles.filter(([,s])=>s.every(x=>x.stock>0)).length,out=styles.filter(([,s])=>s.every(x=>x.stock<=0)).length;
   const scope=JSON.stringify([parent||k,parent?k:'']),link=(label,d)=>button(label,'risk',JSON.stringify([scope,d]));
+  const drill=(label,d)=>button(label,'loss',lossGroups.push({label:[parent,k].filter(Boolean).join(' / '),b,h:d})-1);
+  const past=b.map(x=>lossUnits(x,'past')),amount=past.some(x=>x==null)?null:sum(b,x=>lossUnits(x,'past')*x.sp);
   const missing=(x,d)=>Math.max(0,x.drr*d-Math.max(0,x.balance)),today=b.filter(x=>x.stock<=0);
-  const cells=[html(k,total?'Total':parent?esc(k):button((expanded.has(k)?'− ':'＋ ')+esc(k),'expand',k)),styles.length,live,percent(live,styles.length),out,styles.some(([,s])=>s.length>1)?styles.length-live-out:null,count(sum(today,x=>x.drr)),cash(sum(today,x=>x.drr*x.sp)),...[7,30,60].map(d=>{
+  const cells=[html(k,total?'Total':parent?esc(k):button((expanded.has(k)?'− ':'＋ ')+esc(k),'expand',k)),styles.length,live,percent(live,styles.length),out,styles.some(([,s])=>s.length>1)?styles.length-live-out:null,html(sum(today,x=>x.drr),drill(n(sum(today,x=>x.drr)),'today')),html(sum(today,x=>x.drr*x.sp),drill(rs(sum(today,x=>x.drr*x.sp)),'today')),...[7,30,60].map(d=>{
    const at=b.filter(x=>x.cover!=null&&x.cover<d),v=n(at.length)+' ('+rs(sum(at,x=>missing(x,d)*x.sp))+')';
-   return html(v,link(v,d))
-  }),null,dated?html(b.filter(x=>x.cover!=null&&x.cover<x.lead).length,link(n(b.filter(x=>x.cover!=null&&x.cover<x.lead).length),'lead')):null];
+   return html(v,drill(v,d))
+  }),html(amount,drill(amount==null?"View history":rs(amount),"past")),dated?html(b.filter(x=>x.cover!=null&&x.cover<x.lead).length,link(n(b.filter(x=>x.cover!=null&&x.cover<x.lead).length),'lead')):null];
   cells.cls=parent?'sub':total?'tot':'';return cells
  }
  for(let [k,b] of bands){rows.push(line(k,b));if(expanded.has(k))for(let [cat,c] of group(b,x=>x.cat))rows.push(line(cat,c,k))}
@@ -407,20 +455,22 @@ function imageLinks(rows){
 }
 function performance(data,overview){
  const a=flat(data),net=del(a),returns=a.filter(o=>o.st.endsWith('return')),mrp=sum(data,x=>x.mrp*x.q);
- $('report').innerHTML=kpis([['Booked value',short(val(a)),n(a.length)+' records · '+n(qty(a))+' units'],['Delivered sales',short(val(net)),rate(net.length,a.length)+' delivered',9,'ok'],['Returns',short(val(returns)),n(qty(returns))+' units',7,'bad'],payCard(a),overview?['Styles sold',n(data.filter(x=>x.q).length),n(data.length)+' in catalogue',2]:['Average discount',rate(mrp-val(a),mrp),'Weighted against MRP',2]])+payTools()+charts(trend(a),mix(a))+(overview?'<div class="flex" style="margin-bottom:14px">'+go('Review stock risk',0,1)+go('Check fulfilment',1,1)+go('Explore SKUs',2,0)+go('Inspect gaps',3,0)+'</div>':'');
+ $('report').innerHTML=kpis([['Booked value',short(val(a)),n(a.length)+' records · '+n(qty(a))+' units'],['Delivered sales',short(val(net)),rate(net.length,a.length)+' delivered',9,'ok'],['Returns',short(val(returns)),n(qty(returns))+' units',7,'bad'],slaCard(a),payCard(a),overview?['Styles sold',n(data.filter(x=>x.q).length),n(data.length)+' in catalogue',2]:['Average discount',rate(mrp-val(a),mrp),'Weighted against MRP',2]])+payTools()+charts(trend(a),mix(a))+(overview?'<div class="flex" style="margin-bottom:14px">'+go('Review stock risk',0,1)+go('Check fulfilment',1,1)+go('Explore SKUs',2,0)+go('Inspect gaps',3,0)+'</div>':'');
  const rows=group(a,r=>overview?r.sku:r.m);
  const index=new Map(data.map(x=>[x.sku,x]));
  if(overview){
  grid('Top styles by booked value',['Style ID','Brand','Category','Qty','Booked value','Delivered sales','Net payout','Sales share'],data.filter(x=>x.q).map(x=>[item(x),x.brand,x.cat,x.q,cash(x.v),cash(val(del(x.rows))),cash(netPay(x.rows)),percent(x.v,val(a))]))
- }else grid('Marketplace performance',['Channel','Orders','Units','Booked value','Delivered','Net payout','Returns','Cancelled','Avg price','Share'],rows.sort((x,y)=>val(y[1])-val(x[1])).map(([m,b])=>[html(m,button(m,'market',m)),b.length,qty(b),cash(val(b)),cash(val(del(b))),cash(netPay(b)),cash(val(b.filter(o=>o.st.endsWith('return')))),cash(val(b.filter(o=>o.st==='Cancelled'))),cash(val(b)/qty(b)),percent(val(b),val(a))]))
+ }else grid('Marketplace performance',['Channel','Orders','Units','Booked value','Delivered','Net payout','Returns','Cancelled','Avg price','Share','SLA breach','SLA %'],rows.sort((x,y)=>val(y[1])-val(x[1])).map(([m,b])=>[html(m,button(m,'market',m)),dispatchStats(b).all,qty(b),cash(val(b)),cash(val(del(b))),cash(netPay(b)),cash(val(b.filter(o=>o.st.endsWith('return')))),cash(val(b.filter(o=>o.st==='Cancelled'))),cash(val(b)/qty(b)),percent(val(b),val(a)),dispatchStats(b).left,percent(dispatchStats(b).left,dispatchStats(b).all)]))
 }
 function fulfil(data){
- const a=flat(data),sh=a.filter(o=>o.ship),goals=[['SLA breach',2,false,sh,x=>x.late===1||x.hrs>24],['Delivered',60,true,a,x=>x.st==='Delivered'],['Customer return',20,false,a,x=>x.st==='Customer return'],['Courier return',10,false,a,x=>x.st==='Courier return'],['Orders shipped',90,true,a,x=>x.ship],['Cancelled',10,false,a,x=>x.st==='Cancelled']];
+ const a=flat(data),sh=a.filter(o=>o.ship),goals=[['Delivered',60,true,a,x=>x.st==='Delivered'],['Customer return',20,false,a,x=>x.st==='Customer return'],['Courier return',10,false,a,x=>x.st==='Courier return'],['Orders shipped',90,true,a,x=>x.ship],['Cancelled',10,false,a,x=>x.st==='Cancelled']];
  let rows=goals.map(([label,t,min,b,test],j)=>{
-  let hit=b.filter(test),valid=b.length&&(j||b.every(x=>x.hrs!=null||x.late!=null)),pass=min?hit.length*100>=t*b.length:hit.length*100<=t*b.length;
+  let hit=b.filter(test),valid=b.length,pass=min?hit.length*100>=t*b.length:hit.length*100<=t*b.length;
   return [label,(min?'≥ ':'≤ ')+t+'%',valid?percent(hit.length,b.length):'—',valid?tag(pass?'On target':'Review',pass?'ok':'bad'):'—',valid?hit.length:'—',b.length,valid?qty(hit):'—',valid?cash(val(hit)):'—']
  });
- $('report').innerHTML=charts(rails('Order status · value',group(a,o=>o.st).map(([k,v])=>[k,val(v)])),rails(imported?'Shipped by channel':'Shipped by warehouse',group(sh,o=>o.wh||o.m).map(([k,v])=>[k,qty(v),n(qty(v))+' units'])))+note('SLA uses shipments over 24 hours in demo or the imported Late flag. All other thresholds use all selected order records.');
+ const stats=dispatchStats(a);
+ rows.unshift(['SLA breach','≤ 2%',percent(stats.left,stats.all),stats.all?(stats.left*100<=stats.all*2?'On target':'Review'):'—',stats.left,stats.all,qty(stats.lines),cash(val(stats.lines))]);
+ $('report').innerHTML=kpis([['Orders received',n(stats.all),'Distinct orders'],['Fully dispatched',n(stats.done),'Every item dispatched'],slaCard(a),['Awaiting dispatch',n(stats.left-stats.cancel),'Excludes cancelled orders']])+charts(rails('Order status · value',group(a,o=>o.st).map(([k,v])=>[k,val(v)])),rails(imported?'Shipped by channel':'Shipped by warehouse',group(sh,o=>o.wh||o.m).map(([k,v])=>[k,qty(v),n(qty(v))+' units'])))+note('SLA breach = orders received − fully dispatched orders, including cancellations without full dispatch. Other rates use item records.');
  grid('Service thresholds',['Metric','Target','Rate','Status','Records','Base','Qty','Value'],rows)
 }
 function budget(data){
@@ -434,10 +484,13 @@ function budget(data){
 }
 function sku(data){
  const a=flat(data),hist=sum(data,x=>x.v90||0),mrp=sum(data,x=>x.q*x.mrp);
- $('report').innerHTML=kpis([['Styles',n(data.length),n(data.filter(x=>x.q).length)+' with orders',2],['Sales value',short(val(a)),n(qty(a))+' units'],payCard(a),['Weighted discount',rate(mrp-val(a),mrp),'Against MRP',2]])+payTools()+(plan.length?rails('90-day net sales share · workbook classes',group(data,x=>x.band).map(([k,r])=>[k,sum(r,x=>x.v90),rate(sum(r,x=>x.v90),hist)]).sort((a,b)=>b[1]-a[1])):'')+note('The 90 / 60 / 30 / 1 day columns count back from the selected end date. Workbook history is all-channel and fixed. Open any style ID for its details.');
+ $('report').innerHTML=kpis([['Styles',n(data.length),n(data.filter(x=>x.q).length)+' with orders',2],['Sales value',short(val(a)),n(qty(a))+' units'],slaCard(a),payCard(a),['Weighted discount',rate(mrp-val(a),mrp),'Against MRP',2]])+payTools()+(plan.length?rails('90-day net sales share · workbook classes',group(data,x=>x.band).map(([k,r])=>[k,sum(r,x=>x.v90),rate(sum(r,x=>x.v90),hist)]).sort((a,b)=>b[1]-a[1])):'')+note('The 90 / 60 / 30 / 1 day columns count back from the selected end date. Workbook history is all-channel and fixed. Open any style ID for its details.');
  $('report').innerHTML+=modes();
- if(styleMode)return matrix(data);
- grid('SKU performance',['Style ID','Image','SKU ID','Brand','Category','Class','Myntra ID','Lead days','Qty','Sales','Selling days','Avg price','Discount','Delivered sales','Net payout','On hand','Cover (d)','90 days','60 days','30 days','1 day',...markets.map(m=>m+' · qty | ₹'),...(plan.length?['Book 90d','Book 60d','Book 30d','Sell-through','Share','Dec discount']:[])],data.map(x=>[item(x),photo(x),x.sku,x.brand,x.cat,x.band,x.my,x.lead,x.q,cash(x.v),x.days.size,cash(x.q?x.v/x.q:null),x.q?percent(x.mrp*x.q-x.v,x.mrp*x.q):'—',cash(val(del(x.rows))),cash(netPay(x.rows)),x.stock,count(x.cover),...x.periods.map(v=>pair(...v)),...x.by.map(v=>v[0]?pair(...v):'—'),...(plan.length?[pair(x.q90,x.v90),pair(x.q60,x.v60),pair(x.q30,x.v30),percent(x.sell,1),percent(x.share,1),percent(x.discount,1)]:[])]))
+ if(styleMode){$('report').innerHTML+=note(plan.length?'A · Bestsellers   /   B · Fast movers   /   C · Slow movers   /   D · Non-movers. New styles remain separate.':imported?'Load the budget workbook to see class labels and stock balances. Sales alone cannot establish stockouts.':'Load the budget workbook for A, B, C, D and New. Sample classes use ordered units in this period: A ≥ 5, B 2–4, C 1, D 0.');return matrix(data)}
+ skuGrid(data)
+}
+function skuGrid(data,h){
+ grid(h?'Stockout list':'SKU performance',['Style ID','Image','SKU ID',...(h?['Lost units','Loss ₹','Daily demand',...(h==='past'?['Days out of stock']:[])]:[]),'Brand','Category','Class','Myntra ID','Lead days','Qty','Sales','Selling days','Avg price','Discount','Delivered sales','Net payout','On hand','Cover (d)','90 days','60 days','30 days','1 day',...markets.map(m=>m+' · qty | ₹'),...(plan.length?['Book 90d','Book 60d','Book 30d','Sell-through','Share','Dec discount']:[])],data.map(x=>[item(x),photo(x),x.sku,...(h?[count(lossUnits(x,h)),cash(lossUnits(x,h)==null?null:lossUnits(x,h)*x.sp),count(x.drr),...(h==='past'?[pastDays(x)]:[])]:[]),x.brand,x.cat,x.band,x.my,x.lead,x.q,cash(x.v),x.days.size,cash(x.q?x.v/x.q:null),x.q?percent(x.mrp*x.q-x.v,x.mrp*x.q):'—',cash(val(del(x.rows))),cash(netPay(x.rows)),x.stock,count(x.cover),...x.periods.map(v=>pair(...v)),...x.by.map(v=>v[0]?pair(...v):'—'),...(plan.length?[pair(x.q90,x.v90),pair(x.q60,x.v60),pair(x.q30,x.v30),percent(x.sell,1),percent(x.share,1),percent(x.discount,1)]:[])]))
 }
 let planningFile=null,customRates=new Map();
 const planHeads=['Brand','Marketplace Name','Style ID','Barcode','Net Payout'];
@@ -564,21 +617,22 @@ function render(){clearTimeout(sliderTimer);
  $('crumb').innerHTML='Control Tower &nbsp; / &nbsp; '+views[area]+' &nbsp; / &nbsp; <b>'+title+'</b>';
  $('tabs').innerHTML=pages[area].map((v,j)=>button(v,'go',area+':'+j,tab===j?'active':'')).join('');
  $('pageHelp').innerHTML=button('How to use this page','guide','','quiet');
- $('source').innerHTML=(plan.length?chip('Jan–Mar 2027 workbook'+(plan.some(x=>x.matched)?' · EAN matched by style, brand & Myntra ID':''),'ok')+' ':'')+(!book()||title==='Budget vs actual'?chip(imported?'Channel CSV':title==='Budget vs actual'?'Plan only':'Demo orders · 2026'):'');
+ $('source').innerHTML=(plan.length?chip('Jan–Mar 2027 workbook'+(plan.some(x=>x.matched)?' · EAN matched by style, brand & Myntra ID':''),'ok')+' ':'')+(!book()||title==='Budget vs actual'?chip(imported?(imported[0]?.oid?'Sales XLSX':'Channel CSV'):title==='Budget vs actual'?'Plan only':'Demo orders · 2026'):'');
  $('dataNote').textContent=plan.length?'Workbook · '+n(plan.length)+' styles':'Sample catalogue · load budget';
  filters();let data=reportData=dataset();
  if(!book()&&f.market&&['SKU performance','Discount simulator','Order details','Performance','Business pulse'].includes(title))data.sort((a,b)=>b.v-a.v);
- const run=[[()=>performance(data,true),()=>riskView(data,false),()=>riskView(data,true)],[()=>performance(data,false),()=>fulfil(data),()=>budget(data),()=>{let a=flat(data).sort((a,b)=>b.d-a.d);$('report').innerHTML=note('Each row is one order record. Value is the line total at selling price.');grid('Order details',['Style ID','Date','SKU','Marketplace','Warehouse','Status','Qty','Sale value','Net payout','Dispatch hours'],a.map(x=>[item(x),iso(x.d),x.sku,x.m,x.wh,x.st,x.q,cash(x.v),cash(netPay([x])),count(x.hrs)]))}],[()=>sku(data),()=>simulator(data),()=>gaps(data),()=>eventView(data)],[()=>parity(data),()=>health(data),()=>warehouse(data)]];
- run[area][tab]()
+ const run=[[()=>performance(data,true),()=>riskView(data,false),()=>riskView(data,true)],[()=>performance(data,false),()=>fulfil(data),()=>budget(data),()=>{let a=flat(data).sort((a,b)=>b.d-a.d);$('report').innerHTML=note('Each row is one order record. Value is the line total at selling price.');grid('Order details',['Style ID','Date','SKU','Marketplace','Warehouse','Status','Qty','Sale value','Net payout','Dispatch hours','Order code','SLA breach'],a.map(x=>[item(x),iso(x.d),x.sku,x.m,x.wh,x.st,x.q,cash(x.v),cash(netPay([x])),count(x.hrs),x.oid||'—',(x.complete??x.ship)?'No':'Yes']))}],[()=>sku(data),()=>simulator(data),()=>gaps(data),()=>eventView(data)],[()=>parity(data),()=>health(data),()=>warehouse(data)]];
+ if(lossScope)return showLoss();run[area][tab]();
+ if(imported?.[0]?.oid)$('report').innerHTML=note('Sale Orders · SLA uses dispatch dates. Sales use item status, with no separate return breakdown. '+(plan.length?'Stock and classes come from the budget snapshot.':'Load the budget for stock and classes.'))+$('report').innerHTML
 }
 function notify(s){$('notice').textContent=s;clearTimeout(notify.timer);notify.timer=setTimeout(()=>$('notice').textContent='',5200)}
 function modal(title,body){$('dlg').innerHTML='<div class="flex"><h2>'+esc(title)+'</h2><div class="push">'+button('Close ×','close')+'</div></div>'+body;$('dlg').showModal()}
 function dataModal(){
  const file=(id,label,accept)=>'<label class="btn">'+label+'<input hidden type="file" id="'+id+'" accept="'+accept+'" '+(id==='photos'?'multiple':'')+'></label>';
- modal('Data & imports','<h3>01 · Budget workbook</h3>'+info2('Select the original five-sheet Jan–Mar 2027 workbook. The saved Excel formula results are checked against monthly totals. Imports stay in this browser tab.')+file('budget','Load Budget XLSX','.xlsx')+'<h3>02 · Channel orders and listings</h3>'+info2('Use one record per row with YYYY-MM-DD, SKU = EAN, and total sale value in ₹. Listing can be Live or Not Live. ClosingStock is a shared SKU balance. Late is 1 or 0. For listing-only records leave status, quantity and sale value blank.')+info2('Channel names: '+markets.join(', ')+'. Status: '+phases.join(', ')+'.')+file('csv','Load channel CSV','.csv')+button('Download template','template')+'<h3>03 · Product images</h3>'+info2('1,738 catalogue SKUs linked by barcode. Local photos override these links by style ID or EAN. JPG, PNG and WebP are supported.')+info2('Or import SKU Code and Image URL on sheet 1. HTTPS images load from their source when viewed. Duplicate conflicting links are skipped.')+file('imageSheet','Match image URLs','.xlsx,.csv')+file('photos','Choose photos','.jpg,.jpeg,.png,.webp')+'<p id="feedback"></p>'+button('Return to demo data','resetData'))
+ modal('Data & imports','<h3>01 · Budget workbook</h3>'+info2('Select the original five-sheet Jan–Mar 2027 workbook. The saved Excel formula results are checked against monthly totals. Imports stay in this browser tab.')+file('budget','Load Budget XLSX','.xlsx')+'<h3>02 · Channel orders and listings</h3>'+info2('Use one record per row with YYYY-MM-DD, SKU = EAN, and total sale value in ₹. Listing can be Live or Not Live. ClosingStock is a shared SKU balance. Late is optional and ignored for SLA. For listing-only records leave status, quantity and sale value blank.')+info2('Channel names: '+markets.join(', ')+'. Status: '+phases.join(', ')+'.')+file('salesBook','Load Sale Orders XLSX','.xlsx')+info2('Sale Orders uses Dispatch Date on every item of each Sale Order Code. Load the budget separately for stock and sales classes. Item status drives sales reporting. Cancelled lines stay cancelled, without separating return types.')+file('history','Load stock history CSV','.csv')+info2('For past loss use Date,SKU,ClosingStock with YYYY-MM-DD dates for the 30 days before the reporting date.')+file('csv','Load channel CSV','.csv')+button('Download template','template')+'<h3>03 · Product images</h3>'+info2('1,738 catalogue SKUs linked by barcode. Local photos override these links by style ID or EAN. JPG, PNG and WebP are supported.')+info2('Or import SKU Code and Image URL on sheet 1. HTTPS images load from their source when viewed. Duplicate conflicting links are skipped.')+file('imageSheet','Match image URLs','.xlsx,.csv')+file('photos','Choose photos','.jpg,.jpeg,.png,.webp')+'<p id="feedback"></p>'+button('Return to demo data','resetData'))
 }
 const formulas=[
- ['Sales and fulfilment','Booked sales include all selected order statuses. Delivered sales use delivered rows only. One CSV sales row counts as one record. Service rates use all records except SLA, which uses shipped records.'],
+ ['Sales and fulfilment','Booked sales include all selected order statuses. Delivered sales use delivered rows only. One CSV sales row counts as one record. SLA counts distinct orders in Sale Orders XLSX. CSV and demo treat one sales row as one order.'],
  ['Workbook mapping','STYLE WISE BUDGET supplies class X, price I = MRP × (1 − discount), share V = style 90-day net sales / total 90-day net sales, and sell-through U = 90-day quantity / (90-day quantity + stock).'],
  ['Demand and inventory','Daily units AJ average December-to-date, 30-day and 60-day rates. AP sums five stock locations. BA includes inbound and processing. BH adds production. Cover is balance / daily units. No demand means unavailable cover.'],
  ['Reorder logic','BM–BO allocate monthly budgets using V. BQ–BS divide each allocation by selling price. BU is total planned units / 90. Reorder CC = max(lead days × BU − March closing stock, 0). Deadlines come from CF. Supply selection changes risk only.'],
@@ -601,6 +655,12 @@ const walkthrough=[
 ['Warehouse stock','Where is inventory concentrated?','Review the stock mix, then search for a SKU and compare locations. Confirm availability and demand at each location before arranging transfers.']
 ];
 const explanations={
+'SLA breach':'Subtract fully dispatched orders from orders received. Divide by orders received for the percentage. Cancelled orders without full dispatch count here. The sales workbook groups by Sale Order Code. Demo and CSV use one record per order. Example: 100 received − 90 dispatched = 10 remaining, or 10%.',
+'Orders received':'Count each selected order once. Example: one order containing three products counts as one order.',
+'Fully dispatched':'All items must have a dispatch date. Example: if two out of three items have shipped, the order is still incomplete.',
+'Awaiting dispatch':'Remove cancellations from orders without full dispatch to see the working queue. Example: 10 remaining − 3 cancelled = 7 to follow up.',
+'Stockout list':'Each row shows the SKU behind your selection. Today uses zero-stock demand. Future units = daily demand × days − supply, with a minimum of zero. Past units = zero-stock days × demand. Missing histories are marked with dashes. Example: 2 units daily × 7 days − 4 available = 10 units at risk. At ₹300 each that is ₹3,000.',
+
 'Booked value':'Total selling value of all selected order records, including cancelled and returned items. Compare with delivered sales to see how much has reached customers.',
 'Delivered sales':'Selling value of delivered records only. The percentage below is the share of records delivered, measured by count. Check open orders before drawing conclusions.',
 'Returns':'Value and units of customer and courier returns combined. Open Fulfilment to see which type needs attention.',
@@ -615,12 +675,12 @@ const explanations={
 'At risk · 30 days':'SKUs with fewer than 30 days of cover and their estimated uncovered sales value. Review the 7-day column first for immediate action.',
 'Cover below lead time':'Counts SKUs expected to run out before replenishment arrives. Check outstanding purchase orders and vendor timelines.',
 'Plan to reorder':'Total recommended units from the budget workbook, rounded up for display. Check individual quantities and existing commitments before ordering.',
-'Inventory & loss by classification':'Expand a class to see categories. In stock means all tracked variants have stock, OOS means none, and Broken means only some do. Today estimates one day of unmet demand at zero stock. Future cells show SKU count and potential rupees. Click a horizon to review items. Never add overlapping 7, 30 and 60 day values or parent and child rows. Past loss needs historical stock records. DOH < LT flags cover shorter than lead time.',
+'Inventory & loss by classification':'Expand a class to see categories. In stock means all tracked variants have stock, OOS means none, and Broken means only some do. Today estimates one day of unmet demand at zero stock. Future cells show SKU count and potential rupees. Click today’s units or rupees, a future horizon or past history for a Stockout list. Never add overlapping 7, 30 and 60 day values or parent and child rows. Past loss needs 30 complete daily balances per SKU before the end date. DOH < LT flags cover shorter than lead time.',
 'Reorder recommendations':'Compare daily demand, supply and cover with lead days. Plan quantity uses the workbook’s projected March closing balance. Plan value uses selling price, not purchase cost. Supply basis changes exposure only. Select rows before using Export selected plan.',
 'Order status · value':'Bars compare rupees in each order status. A high pending value calls for a dispatch check. Large returns warrant a separate review by return type.',
 'Shipped by channel':'Bars count shipped pieces per marketplace. Compare workload alongside breach rates before assigning staff.',
 'Shipped by warehouse':'Bars count dispatched pieces per warehouse. Use the warehouse filter to investigate service levels at a busy location.',
-'Service thresholds':'Records counts matching lines and Base counts eligible lines. Rate = Records ÷ Base. Meet or exceed ≥ targets and stay at or below ≤ limits. SLA breach uses shipped records only, over 24 hours in demo or the CSV Late flag. Other rows use all selected records. Review flags a missed target.',
+'Service thresholds':'Records counts matching lines and Base counts eligible lines. Rate = Records ÷ Base. Meet or exceed ≥ targets and stay at or below ≤ limits. SLA breach counts orders without full dispatch, including cancellations. The 2% review threshold is separate from the calculation. Other rows use all selected records. Review flags a missed target.',
 'Budget':'Planned rupees for the selected period and filters. Funded styles have a positive allocation. Check which groups carry most of the plan.',
 'Planned units':'Allocated rupees divided by workbook selling prices. Fractional results represent planning estimates. Check available stock against the requirement.',
 'Delivered value':'Delivered sales from the imported CSV for the plan period. Missing matching records show a dash. Check whether all expected channels were imported.',
@@ -676,6 +736,78 @@ const basics=[
 ['Product details','Click a linked style ID to see sales, stock, cover and reorder units. Review the channel list for quantity, value and listing status. Simulate discount opens the planning table for this barcode.'],
 ['If a result looks wrong','Check the source badge, period and filters. Clear any table search. Confirm that the imported file includes the relevant dates, barcodes and channels. A missing image does not change sales or stock.']
 ];
+const worked=[
+'3 orders worth ₹500 each give ₹1,500 booked, even if one is cancelled.',
+'If only two ₹500 orders arrive, delivered sales are ₹1,000.',
+'One ₹400 customer return plus one ₹300 courier return gives ₹700 returned.',
+'On ₹800 delivered, subtract ₹160 commission, ₹40 tax and ₹30 charges. Estimated payout is ₹570.',
+'Ten orders for two designs count as two styles sold.',
+'₹2,000 total MRP and ₹1,500 booked give (2,000 − 1,500) ÷ 2,000 = 25% off.',
+'If ₹10,000 is booked and ₹6,000 delivered, check the other ₹4,000 in Order details.',
+'₹3,000 on Myntra out of ₹10,000 booked gives a 30% slice.',
+'A style worth ₹500 in a ₹2,000 selection has a 25% share.',
+'Two channels each deliver ₹5,000. If one pays ₹400 less, check its fees.',
+'80 stocked SKUs out of 100 known balances give 80% availability.',
+'At 2 units per day and 40 available, 30 days need 60. The gap is 20 units.',
+'8 days of cover against a 12-day lead time leaves a 4-day gap.',
+'Recommendations of 8 and 12 pieces add up to 20 pieces.',
+'A style with two of three sizes available is broken. Click its class, then the 7-day amount to see affected SKUs.',
+'At 3 planned units a day, 10 lead days and 12 closing units, reorder 3 × 10 − 12 = 18.',
+'If ₹8,000 is packed and ₹2,000 pending, check whether the packed orders have a pickup.',
+'If AJIO ships 40 pieces across 25 orders, the bar shows 40.',
+'Chennai ships 80 pieces and Bangalore 20. Chennai handled 80% of those pieces.',
+'100 orders received and 90 fully dispatched leave 10 breaches. 10 ÷ 100 × 100 = 10%, above the 2% review line.',
+'A style with 5% of a ₹1,00,000 plan gets ₹5,000.',
+'A ₹5,000 allocation at ₹500 per piece calls for 10 units.',
+'Two delivered ₹600 orders and one pending ₹600 order contribute ₹1,200.',
+'₹45,000 delivered ÷ ₹50,000 planned = 90%, leaving ₹5,000 to reach plan.',
+'A ₹20,000 brand allocation out of ₹80,000 takes 25% of the budget.',
+'If March needs ₹20,000 more than February, check March supply before placing orders.',
+'₹60,000 delivered − ₹75,000 planned = −₹15,000 variance. Check missing channels first.',
+'Two item rows sharing one order code count as one SLA order. If one lacks a dispatch date, the order is incomplete.',
+'One style missing on three channels means one affected style and three gaps.',
+'Four pieces ordered at ₹250 give ₹1,000 booked.',
+'₹300 saved against ₹1,500 total MRP gives a weighted discount of 20%.',
+'Class A selling ₹30,000 of ₹50,000 contributes 60% of sales.',
+'If a SKU sells 14 units in 7 days, that is 2 per day. Ten available pieces cover about 5 days.',
+'At ₹1,000 MRP, slide to 30% for a ₹700 selling price. Reset to compare with the current price.',
+'Four delivered pieces stay at four when you change the discount.',
+'Two units paying ₹350 each give a current total of ₹700.',
+'At ₹320 payout per unit and four units, the scenario pays ₹1,280.',
+'₹1,280 proposed − ₹1,400 current = −₹120. Check whether extra sales can cover it.',
+'To preserve ₹1,000 at ₹300 payout per piece, sell at least 4 pieces.',
+'Two styles missing on two channels each create four gaps.',
+'At a 20% target and ₹5,000 Myntra sales, the destination target is ₹1,000.',
+'₹1,000 target less ₹700 existing sales gives a ₹300 opportunity.',
+'If a channel already sells ₹1,200 against a ₹1,000 target, its gap is zero.',
+'For a three-day sale at 10 units per day and 20% expected growth, plan 36 pieces.',
+'15 pieces per day during a sale ÷ 10 before it = 1.5× uplift.',
+'8 live and 2 inactive give 8 ÷ 10 = 80% coverage. Unknowns stay outside the denominator.',
+'If a stocked SKU is inactive on AJIO, confirm listing approval before requesting activation.',
+'If Shopify has no status, check the feed before reporting a missing listing.',
+'If three filtered products book ₹500 each, the card shows ₹1,500.',
+'9 of 10 live means 90%. Compare with 90 of 100 to understand the scale.',
+'One barcode with 12 pieces listed on three channels still has 12 pieces, not 36.',
+'If 4 of 20 SKUs have no units, 4 are stocked out.',
+'A SKU with ₹900 previous sales and zero units now contributes ₹900 here.',
+'If 5 SKUs lack balances, verify those 5 separately from confirmed stockouts.',
+'18 stocked SKUs out of 20 give 90%. A 95% target requires one more stocked SKU.',
+'If earrings show 10 units and ₹4,000, average booked value is ₹400 per unit.',
+'Class D holding 40 of 100 units has 40% of stock. Compare its sales share.',
+'30 bracelet units out of 150 pieces represent 20% of inventory.',
+'6 units in Chennai and 4 in Bangalore give 10 on hand. At ₹500 each the selling value is ₹5,000.',
+'Three ₹400 pieces give ₹1,200 booked for the selected style.',
+'If 8 pieces are available and a promotion needs 12, the gap is 4.',
+'At 3 units per day, 15 pieces provide 5 days of cover.',
+'For a 20-unit recommendation, verify any incoming shipment before approving a purchase.',
+'If the budget screen is empty, load the Jan–Mar workbook through Import data.'
+];
+Object.keys(explanations).slice(5).forEach((k,i)=>explanations[k]+=' Example: '+worked[i]);
+const illustrate=(rows,examples)=>rows.forEach((r,i)=>r[r.length-1]+=' Example: '+examples[i]);
+illustrate(walkthrough,['₹5,000 booked and ₹3,000 delivered leaves ₹2,000 to investigate.','If 5 units are available and 7 are needed this week, check the 2-unit gap.','If stock runs out on Friday and delivery takes 5 days, review the order before Monday.','A channel with ₹900 payout on ₹1,000 delivered retains 90%.','100 orders less 90 fully dispatched leaves 10, or 10%.','₹9,000 delivered against ₹10,000 means 90% achieved.','Search the same barcode on two lines and compare order codes.','Expand A, then click today’s ₹ amount to see the affected products.','A 10% discount on ₹500 gives ₹450 before fees.','A 20% target on ₹2,000 gives ₹400 potential sales before existing orders.','A rise from 4 to 6 units per day gives 1.5× uplift.','One inactive listing out of five known means 80% live.','If 8 of 10 SKUs have stock, availability is 80%.','Check whether 10 spare units at one site can cover a shortage of 6 elsewhere.']);
+illustrate(basics,['If you see Demo, use the figures for practice only.','To review December, set 31 days through 31 December and Apply.','Search one barcode to narrow the table. Use the main SKU filter to update the cards too.','Choose Load Sale Orders XLSX for the December export.','10% commission on ₹500 costs ₹50.','₹1.2 L means ₹1,20,000.','Open a fast seller and compare its 5 days of cover with 8 days of lead time.','If December looks low, verify you selected 31 days rather than 30.']);
+illustrate(formulas,['100 orders − 90 fully dispatched = 10 breaches, or 10%.','8 sold and 2 left give 8 ÷ 10 = 80% sell-through.','20 on hand plus 5 inbound gives 25 available with inbound.','10 lead days × 2 planned units per day − 6 closing units = 14 to order.','A shortage of 5 pieces at ₹400 puts ₹2,000 at risk.','A January plan can be compared with January delivered records after importing them.']);
+
 function helpIcon(k){return '<button type="button" class="explain" data-act="explain" data-key="'+esc(k)+'" aria-label="Explain '+esc(k)+'" title="How to read this">?</button>'}
 function helpSection(k,v,open=false){return '<details class="lesson" '+(open?'open':'')+'><summary>'+esc(k)+'</summary>'+info2(v)+'</details>'}
 function guide(key=''){
@@ -782,11 +914,13 @@ function bind(){
     f=defaults();resetTable();$('dlg').close();render();return
    }
    if(el.id==='budget'){let next=budgetRows(await parsePlanBook(await el.files[0].arrayBuffer()));plan=next;planningFile=null}
+   if(el.id==='history'){historyStock=historyImport(await el.files[0].text());resetTable();$('dlg').close();render();notify(historyStock.size+' stock histories loaded');return}
+   if(el.id==='salesBook'){imported=readSales(await parsePlanBook(await el.files[0].arrayBuffer(),true));customRates.clear();planningFile=null}
    if(el.id==='csv'){imported=readOrders(await el.files[0].text());customRates.clear();planningFile=null}
    if(el.id==='photos')for(let file of el.files)if(/^image\/(png|jpeg|webp)$/.test(file.type)){
     let id=file.name.replace(/\.[^.]+$/,'');if(photos.has(id))URL.revokeObjectURL(photos.get(id));photos.set(id,URL.createObjectURL(file))
    }
-   if(el.id!=='photos')f=defaults();resetTable();$('dlg').close();render();notify(el.id==='budget'?n(plan.length)+' styles · monthly totals verified':el.id==='csv'?n(imported.length)+' channel records loaded':photos.size+' images loaded')
+   if(el.id!=='photos'){f=defaults();if(imported?.[0]?.oid)f.days='31'}resetTable();$('dlg').close();render();notify(el.id==='budget'?n(plan.length)+' styles · monthly totals verified':['salesBook','csv'].includes(el.id)?n(imported.length)+' channel records loaded':photos.size+' images loaded')
   }catch(error){msg.textContent=error.message;el.value=''}
  });
  document.addEventListener('click',e=>{
@@ -817,7 +951,7 @@ function bind(){
    case 'clear':f=defaults();resetTable();break;
    case 'close':return $('dlg').close();
    case 'template':return saveCSV('Channel_sales',[fields]);
-   case 'resetData':planningFile=null;customRates.clear();plan=[];imported=null;events=[];exceptions.clear();photos.forEach(v=>URL.revokeObjectURL(v));photos.clear();f=defaults();resetTable();$('dlg').close();break;
+   case 'resetData':historyStock.clear();planningFile=null;customRates.clear();plan=[];imported=null;events=[];exceptions.clear();photos.forEach(v=>URL.revokeObjectURL(v));photos.clear();f=defaults();resetTable();$('dlg').close();break;
    case 'market':f.market=f.market===key?'':key;resetTable();break;
    case 'download':return exportTable();
    case 'selected':return exportTable(true);
@@ -825,10 +959,12 @@ function bind(){
    case 'item':return detail(key);
    case 'simulate':$('dlg').close();area=2;tab=1;f.search=key;planningFile=null;f.discount='';f.wh='';f.status='';resetTable();window.scrollTo(0,0);break;
    case 'expand':expanded.has(key)?expanded.delete(key):expanded.add(key);p=0;q='';sort=-1;break;
+   case 'loss':{const scope=lossGroups[+key];p=0;q='';sort=-1;lossScope=scope;showLoss();$('report').scrollIntoView();return}
+   case 'backLoss':lossScope=null;p=0;q='';sort=-1;break;
    case 'mode':styleMode=!!+key;f.basis=styleMode&&plan.length?'inbound':'stock';resetTable();break;
    case 'risk':{
     let [scope,h]=JSON.parse(key),[k,c]=JSON.parse(scope);
-    if(k!=='All styles'){if(plan.length)f.band=k;else if(k!=='Unclassified')f.cat=k;if(c)f.cat=c}
+    if(k!=='All styles'){if(plan.length)f.band=k;if(c)f.cat=c}
     f.risk=String(h);area=0;tab=2;resetTable();window.scrollTo(0,0);break
    }
    case 'except':exceptions.has(key)?exceptions.delete(key):exceptions.add(key);break;
